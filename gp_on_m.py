@@ -1,12 +1,11 @@
-
 import numpy as np
 import torch
 import torch.nn as nn
 
 GRID = 30
 N_ROBOTS = 6
-N_ADV = 2
-STEPS = 400
+N_ADV = 1
+STEPS = 500
 
 EPSILON = 1e-6
 CONTRA_THRESH = 0.2
@@ -17,7 +16,7 @@ SIGMA_F = 1.0
 LENGTH_SCALE = 3.0
 
 rng = np.random.default_rng(SEED)
-
+     
 
 class AlphaNet(nn.Module):
     def __init__(self):
@@ -65,6 +64,7 @@ def random_walk(grid, steps):
 
     return cells
 
+
 def report_value(true_val, adversarial, cell, agent_id):
     if adversarial:
         seed = abs(hash((agent_id, cell))) % (2**32)
@@ -84,8 +84,8 @@ def rbf_kernel(X1, X2, length_scale=1.0, sigma_f=1.0):
     return sigma_f ** 2 * np.exp(-0.5 / length_scale ** 2 * sqdist)
 
 
-def gp_predict(X_train, y_train, X_test, length_scale=1.0, sigma_f=1.0, sigma_y=1e-8):
-    K = rbf_kernel(X_train, X_train, length_scale, sigma_f) + sigma_y ** 2 * np.eye(len(X_train))
+def gp_predict(X_train, y_train, X_test, noise_var, length_scale=1.0, sigma_f=1.0):
+    K = rbf_kernel(X_train, X_train, length_scale, sigma_f) + np.diag(noise_var)
     K_s = rbf_kernel(X_train, X_test, length_scale, sigma_f)
     K_ss = rbf_kernel(X_test, X_test, length_scale, sigma_f) + 1e-8 * np.eye(len(X_test))
 
@@ -118,7 +118,6 @@ U_hist = np.zeros((STEPS, GRID, GRID))
 M_hist = np.zeros((STEPS, GRID, GRID))
 sd_hist = np.zeros((STEPS, GRID, GRID))
 alpha_hist = np.zeros((STEPS, N_ROBOTS))
-     
 
 for t in range(STEPS):
 
@@ -147,7 +146,7 @@ for t in range(STEPS):
         alpha = net(feats).numpy()
     alpha_hist[t] = alpha
 
-    X, U = [], []
+    X, M, noise_var = [], [], []
     for cell, entries in cell_data.items():
         ids = [e[0] for e in entries]
         vals = np.array([e[1] for e in entries])
@@ -160,18 +159,20 @@ for t in range(STEPS):
         M_hist[t][cell] = m
 
         X.append(cell)
-        U.append(u)
+        M.append(m)
+        noise_var.append(SIGMA0_SQ / (u + EPSILON))
 
     X = np.array(X, dtype=float)
-    U = np.array(U)
+    M = np.array(M)
+    noise_var = np.array(noise_var)
 
     mu, cov = gp_predict(
         X,
-        U - U.mean(),
+        M,
         grid_coords,
+        noise_var,
         length_scale=LENGTH_SCALE,
         sigma_f=SIGMA_F,
-        sigma_y=np.sqrt(SIGMA0_SQ),
     )
 
     std = np.sqrt(np.maximum(np.diag(cov), 1e-8))
